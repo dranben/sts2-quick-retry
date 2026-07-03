@@ -1,0 +1,233 @@
+using System.Reflection;
+using Godot;
+using HarmonyLib;
+using MegaCrit.Sts2.Core.Context;
+using MegaCrit.Sts2.Core.Entities.Multiplayer;
+using MegaCrit.Sts2.Core.Entities.Players;
+using MegaCrit.Sts2.Core.Helpers;
+using MegaCrit.Sts2.Core.Logging;
+using MegaCrit.Sts2.Core.Modding;
+using MegaCrit.Sts2.Core.Models;
+using MegaCrit.Sts2.Core.Multiplayer.Game;
+using MegaCrit.Sts2.Core.Nodes;
+using MegaCrit.Sts2.Core.Nodes.GodotExtensions;
+using MegaCrit.Sts2.Core.Nodes.Screens.GameOverScreen;
+using MegaCrit.Sts2.Core.Random;
+using MegaCrit.Sts2.Core.Runs;
+using MegaCrit.Sts2.Core.Saves;
+using MegaCrit.Sts2.addons.mega_text;
+using Rng = MegaCrit.Sts2.Core.Random.Rng;
+
+namespace QuickRetry;
+
+[ModInitializer(nameof(Initialize))]
+public static class QuickRetryMod
+{
+    public const string HarmonyId = "dranben.quickretry";
+    public const string ButtonName = "QuickRetryButton";
+
+    public static void Initialize()
+    {
+        new Harmony(HarmonyId).PatchAll(typeof(QuickRetryMod).Assembly);
+        Log.Info("[QuickRetry] Loaded. Retry button will appear on the game over screen after a loss.");
+    }
+}
+
+/// <summary>
+/// Injects the Retry button into the game over screen after it finishes setting itself up.
+/// </summary>
+[HarmonyPatch(typeof(NGameOverScreen), "_Ready")]
+internal static class GameOverScreenReadyPatch
+{
+    private static readonly FieldInfo _runStateField = AccessTools.Field(typeof(NGameOverScreen), "_runState");
+    private static readonly FieldInfo _mainMenuButtonField = AccessTools.Field(typeof(NGameOverScreen), "_mainMenuButton");
+    private static readonly FieldInfo _showPositionField = AccessTools.Field(typeof(NReturnToMainMenuButton), "_showPosition");
+    private static readonly FieldInfo _hsvField = AccessTools.Field(typeof(NReturnToMainMenuButton), "_hsv");
+
+    private static void Postfix(NGameOverScreen __instance)
+    {
+        try
+        {
+            Inject(__instance);
+        }
+        catch (Exception e)
+        {
+            Log.Error($"[QuickRetry] Failed to add Retry button: {e}");
+        }
+    }
+
+    private static void Inject(NGameOverScreen screen)
+    {
+        var runState = (RunState?)_runStateField.GetValue(screen);
+        if (runState == null)
+        {
+            return;
+        }
+
+        // Only offer Retry after a loss, in a standard singleplayer run.
+        bool win = runState.CurrentRoom?.IsVictoryRoom ?? false;
+        if (win || runState.GameMode != GameMode.Standard)
+        {
+            return;
+        }
+        if (RunManager.Instance.NetService.Type != NetGameType.Singleplayer)
+        {
+            return;
+        }
+
+        var mainMenuButton = (NReturnToMainMenuButton)_mainMenuButtonField.GetValue(screen)!;
+
+        // Clone the main menu button so we inherit the exact art, shaders, and animations.
+        // Flags: Groups | Scripts | UseInstantiation, deliberately NOT Signals, so the clone
+        // doesn't also fire OnMainMenuButtonPressed.
+        const int duplicateFlags = (int)(Node.DuplicateFlags.Groups | Node.DuplicateFlags.Scripts | Node.DuplicateFlags.UseInstantiation);
+        var retryButton = (NReturnToMainMenuButton)mainMenuButton.Duplicate(duplicateFlags);
+        retryButton.Name = QuickRetryMod.ButtonName;
+        mainMenuButton.GetParent().AddChild(retryButton);
+
+        // Center the pair on the actual screen center: convert the screen's center
+        // into the buttons' parent space, then lay both buttons out from their
+        // measured widths. No dependence on where the vanilla button happened to sit.
+        Vector2 vanillaShowPosition = (Vector2)_showPositionField.GetValue(mainMenuButton)!;
+        var buttonParent = (Control)mainMenuButton.GetParent();
+        Vector2 screenCenterGlobal = screen.GlobalPosition + screen.Size * 0.5f;
+        Vector2 centerInParent = buttonParent.GetGlobalTransform().AffineInverse() * screenCenterGlobal;
+
+        const float gapBetweenButtons = 80f;
+        float y = vanillaShowPosition.Y;
+        Vector2 retryPosition = new Vector2(centerInParent.X - gapBetweenButtons * 0.5f - retryButton.Size.X, y);
+        Vector2 mainPosition = new Vector2(centerInParent.X + gapBetweenButtons * 0.5f, y);
+
+        _showPositionField.SetValue(mainMenuButton, mainPosition);
+        mainMenuButton.Position = mainPosition;
+        _showPositionField.SetValue(retryButton, retryPosition);
+        retryButton.Position = retryPosition;
+        retryButton.GetNode<MegaLabel>("Label").SetTextAutoSize("Retry");
+
+        // Duplicate() shares resources, so both buttons point at the same hover
+        // ShaderMaterial; give the clone its own copy (and refresh the cached field,
+        // since its _Ready already grabbed the shared one).
+        var image = retryButton.GetNode<TextureRect>("Image");
+        var ownMaterial = (ShaderMaterial)image.Material.Duplicate();
+        image.Material = ownMaterial;
+        _hsvField.SetValue(retryButton, ownMaterial);
+
+        int ascension = runState.AscensionLevel;
+        ModelId characterId = LocalContext.GetMe(runState).Character.Id;
+        retryButton.Connect(
+            NClickableControl.SignalName.Released,
+            Callable.From<NButton>(_ => RetryRunner.OnRetryPressed(screen, characterId, ascension)));
+
+        // Stays hidden until the main menu button enables (see sync patches below).
+        retryButton.Disable();
+        Log.Info($"[QuickRetry] Retry button armed: {characterId.Entry}, Ascension {ascension}.");
+    }
+}
+
+/// <summary>
+/// The Retry button clones the main menu button's look; these two patches also make it
+/// follow the main menu button's enable/disable lifecycle so it appears and hides at the
+/// same moments (end of summary animation, overlays, etc.).
+/// </summary>
+[HarmonyPatch(typeof(NReturnToMainMenuButton), "OnEnable")]
+internal static class MainMenuButtonEnablePatch
+{
+    private static void Postfix(NReturnToMainMenuButton __instance)
+    {
+        MainMenuButtonSync.Mirror(__instance, enable: true);
+    }
+}
+
+[HarmonyPatch(typeof(NReturnToMainMenuButton), "OnDisable")]
+internal static class MainMenuButtonDisablePatch
+{
+    private static void Postfix(NReturnToMainMenuButton __instance)
+    {
+        MainMenuButtonSync.Mirror(__instance, enable: false);
+    }
+}
+
+internal static class MainMenuButtonSync
+{
+    public static void Mirror(NReturnToMainMenuButton source, bool enable)
+    {
+        // The retry button is itself an NReturnToMainMenuButton; don't recurse.
+        if (source.Name == QuickRetryMod.ButtonName)
+        {
+            return;
+        }
+        var retryButton = source.GetParent()?.GetNodeOrNull<NReturnToMainMenuButton>(QuickRetryMod.ButtonName);
+        if (retryButton == null || retryButton.IsEnabled == enable)
+        {
+            return;
+        }
+        if (enable)
+        {
+            retryButton.Enable();
+        }
+        else
+        {
+            retryButton.Disable();
+        }
+    }
+}
+
+internal static class RetryRunner
+{
+    private static bool _retrying;
+
+    public static void OnRetryPressed(NGameOverScreen screen, ModelId characterId, int ascension)
+    {
+        if (_retrying)
+        {
+            return;
+        }
+        _retrying = true;
+        TaskHelper.RunSafely(RetryAsync(characterId, ascension));
+    }
+
+    private static async Task RetryAsync(ModelId characterId, int ascension)
+    {
+        try
+        {
+            CharacterModel? character = ModelDb.AllCharacters.FirstOrDefault(c => c.Id == characterId);
+            if (character == null)
+            {
+                Log.Error($"[QuickRetry] Could not resolve character {characterId.Entry}; aborting retry.");
+                return;
+            }
+
+            // Same recipe as the character select screen's embark path: fresh seed,
+            // act list derived deterministically from that seed.
+            string seed = SeedHelper.GetRandomSeed();
+            var actRng = new Rng((uint)StringHelper.GetDeterministicHashCode(seed), "act_selection");
+            List<ActModel> acts = ActModel.GetRandomList(actRng, SaveManager.Instance.GenerateUnlockStateFromProgress(), false).ToList();
+
+            Log.Info($"[QuickRetry] Retrying as {character.Id.Entry} at Ascension {ascension} with new seed {seed}.");
+
+            await NGame.Instance.Transition.FadeOut(0.8f, character.CharacterSelectTransitionPath);
+
+            // RunManager refuses to start a new run while the old state exists; this is the
+            // same cleanup ReturnToMainMenu performs after a run ends.
+            RunManager.Instance.CleanUp();
+
+            await NGame.Instance.StartNewSingleplayerRun(
+                character,
+                shouldSave: true,
+                acts,
+                Array.Empty<ModifierModel>(),
+                seed,
+                GameMode.Standard,
+                ascension);
+        }
+        catch (Exception e)
+        {
+            Log.Error($"[QuickRetry] Retry failed: {e}");
+            await NGame.Instance.ReturnToMainMenuWithInternalError(e);
+        }
+        finally
+        {
+            _retrying = false;
+        }
+    }
+}

@@ -1,0 +1,12 @@
+{
+  "id": "QuickRetry",
+  "name": "Quick Retry",
+  "author": "Branden",
+  "description": "Adds a Retry button to the game over screen after a loss. One click restarts a fresh run as the same character at the same Ascension level, on a new random seed.",
+  "version": "1.0.0",
+  "has_pck": false,
+  "has_dll": true,
+  "dependencies": [],
+  "affects_gameplay": false,
+  "min_game_version": "v0.107.1"
+}

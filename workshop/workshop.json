@@ -1,0 +1,9 @@
+{
+  "title": "Quick Retry",
+  "description": "Adds a Retry button to the game over screen after a loss. One click restarts a fresh run as the same character at the same Ascension, on a new random seed. No more clicking back through the main menu and character select after every death.\n\n[h2]What it does[/h2]\n[list]\n[*] A Retry button appears beside the Main Menu button whenever you lose a run\n[*] One click starts a new run: same character, same Ascension level\n[*] Fresh random seed every time, with acts rolled exactly like a normal embark\n[/list]\n\n[h2]What it doesn't touch[/h2]\n[list]\n[*] No gameplay, RNG, balance, or content changes. Runs started by Retry are plain vanilla runs\n[*] Singleplayer Standard runs only. The button stays out of daily runs and multiplayer\n[*] Victories are untouched. Retry only shows after a defeat\n[/list]\n\n[h2]Playing modded for the first time?[/h2]\nSlay the Spire 2 keeps modded progress on a separate profile (base game behavior, not this mod). If your unlocks seem missing, that's why. To bring your vanilla progress along, either copy your profile folder from SlayTheSpire2\\steam\\<your id>\\profile1 into the modded\\profile1 folder next to it while the game is closed, or use a save-sync mod such as BetterSaves or UnifiedSavePath (both on Nexus Mods).\n\nBuilt for game version v0.107.1. Early Access updates can change internals; if a patch breaks the button, an update will (likely) follow.",
+  "visibility": "public",
+  "changeNote": "Initial release",
+  "tags": [],
+  "dependencies": [],
+  "contentDescriptors": []
+}
