@@ -2,6 +2,7 @@ using System.Reflection;
 using Godot;
 using HarmonyLib;
 using MegaCrit.Sts2.Core.Context;
+using MegaCrit.Sts2.Core.Debug;
 using MegaCrit.Sts2.Core.Entities.Multiplayer;
 using MegaCrit.Sts2.Core.Entities.Players;
 using MegaCrit.Sts2.Core.Helpers;
@@ -30,6 +31,56 @@ public static class QuickRetryMod
     {
         new Harmony(HarmonyId).PatchAll(typeof(QuickRetryMod).Assembly);
         Log.Info("[QuickRetry] Loaded. Retry button will appear on the game over screen after a loss.");
+    }
+}
+
+/// <summary>
+/// Works around a game-side crash that makes modded startup fail (a hard access
+/// violation) on a large fraction of launches.
+///
+/// The crash is a Godot .NET finalizer-thread race: during boot the GC's finalizer
+/// thread disposes a GodotObject whose native counterpart has already been freed, and
+/// godotsharp_internal_object_disposed access-violates on the stale pointer. The native
+/// free that sets this up is Sentry's teardown: for any modded session the game calls
+/// SentryService.Shutdown() mid-boot (from AfterGameInit), which disposes the native
+/// Sentry GDExtension while the finalizer thread is still busy with boot allocations.
+///
+/// That mid-boot shutdown is pure redundancy. DisableSentryIfModded() has already fully
+/// muted Sentry for modded sessions right after mods load: the managed SDK via the
+/// _suppressAllEvents flag (first line of FilterEvent) and the native SDK via an
+/// AlwaysRejectEvent sampler. So nothing is reported either way; Shutdown()'s only effect
+/// is the dangerous native disposal. We skip that one specific call and leave Sentry
+/// alive-but-silent, which the native side already does by design. No telemetry leaks,
+/// and the real SentryService.Shutdown() at app exit (_ExitTree, after the game has
+/// finished initializing) still runs untouched.
+/// </summary>
+[HarmonyPatch(typeof(SentryService), "Shutdown")]
+internal static class SkipModdedBootSentryShutdownPatch
+{
+    private static readonly FieldInfo? _isGameInitializedField =
+        AccessTools.Field(typeof(SentryService), "_isGameInitialized");
+
+    // A Prefix returning false skips the original method.
+    private static bool Prefix()
+    {
+        try
+        {
+            // Only the mid-boot Shutdown runs before the game is initialized; the
+            // exit-time one runs after. Guard on that so we only skip the risky one.
+            bool gameInitialized = (bool)(_isGameInitializedField?.GetValue(null) ?? true);
+            if (!gameInitialized && ModManager.IsRunningModded())
+            {
+                Log.Info("[QuickRetry] Skipping Sentry's redundant mid-boot shutdown to avoid the modded-startup finalizer crash.");
+                return false;
+            }
+        }
+        catch (Exception e)
+        {
+            // If anything about the guard is wrong on a future game version, fall back
+            // to the stock behavior rather than risk breaking shutdown.
+            Log.Warn($"[QuickRetry] Sentry-shutdown guard failed, letting the original run: {e}");
+        }
+        return true;
     }
 }
 
