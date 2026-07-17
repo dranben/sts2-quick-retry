@@ -36,7 +36,7 @@ copy your profile folder from `SlayTheSpire2\steam\<your id>\profile1` into the
 `modded\profile1` folder next to it while the game is closed, or use a save-sync mod such as
 BetterSaves or UnifiedSavePath (both on Nexus Mods).
 
-Built for game version v0.107.1. Early Access updates can change internals; if a patch
+Built for game version v0.109.0. Early Access updates can change internals; if a patch
 breaks the button, an update will (likely) follow.
 
 ---

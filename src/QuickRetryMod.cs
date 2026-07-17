@@ -251,7 +251,7 @@ internal static class RetryRunner
             // Same recipe as the character select screen's embark path: fresh seed,
             // act list derived deterministically from that seed.
             string seed = SeedHelper.GetRandomSeed();
-            var actRng = new Rng((uint)StringHelper.GetDeterministicHashCode(seed), "act_selection");
+            var actRng = new Rng(StringHelper.GetDeterministicHashCode(seed), "act_selection");
             List<ActModel> acts = ActModel.GetRandomList(actRng, SaveManager.Instance.GenerateUnlockStateFromProgress(), false).ToList();
 
             Log.Info($"[QuickRetry] Retrying as {character.Id.Entry} at Ascension {ascension} with new seed {seed}.");
