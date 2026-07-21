@@ -36,8 +36,9 @@ copy your profile folder from `SlayTheSpire2\steam\<your id>\profile1` into the
 `modded\profile1` folder next to it while the game is closed, or use a save-sync mod such as
 BetterSaves or UnifiedSavePath (both on Nexus Mods).
 
-Built for game version v0.109.0. Early Access updates can change internals; if a patch
-breaks the button, an update will (likely) follow.
+Works on both the live branch (v0.107.1 and later) and the beta branch (v0.109.0): the
+one API the two branches disagree on is resolved at runtime. Early Access updates can
+change internals; if a patch breaks the button, an update will (likely) follow.
 
 ---
 
@@ -80,6 +81,13 @@ ILSpy before shipping:
 * `NReturnToMainMenuButton._showPosition`, `_hsv`
 * `NGame.StartNewSingleplayerRun(character, shouldSave, acts, modifiers, seed, gameMode, ascensionLevel, dailyTime)`
 * `ActModel.GetRandomList(Rng, UnlockState, bool)` and the `"act_selection"` RNG stream name
+
+`StringHelper.GetDeterministicHashCode` and the `Rng(seed, name)` constructor are called
+through reflection (see `CreateActSelectionRng`), because their signatures differ between
+the live branch (int hash, 32-bit seed) and the beta branch (ulong hash and seed). One DLL
+serves both branches, so `min_game_version` should track the LIVE branch's version, not
+the beta's. Steam's beta branch usually runs ahead of live; requiring the beta's version
+locks out every live-branch subscriber (this happened with v1.2.0).
 
 ## Workshop updates
 

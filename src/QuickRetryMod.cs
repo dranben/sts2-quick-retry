@@ -234,7 +234,17 @@ internal static class RetryRunner
             return;
         }
         _retrying = true;
-        TaskHelper.RunSafely(RetryAsync(characterId, ascension));
+        try
+        {
+            TaskHelper.RunSafely(RetryAsync(characterId, ascension));
+        }
+        catch (Exception e)
+        {
+            // A MissingMethodException here means this game version changed a signature
+            // RetryAsync binds to; surface it instead of leaving a silently dead button.
+            _retrying = false;
+            Log.Error($"[QuickRetry] Retry could not start, likely a game version incompatibility: {e}");
+        }
     }
 
     private static async Task RetryAsync(ModelId characterId, int ascension)
@@ -251,7 +261,7 @@ internal static class RetryRunner
             // Same recipe as the character select screen's embark path: fresh seed,
             // act list derived deterministically from that seed.
             string seed = SeedHelper.GetRandomSeed();
-            var actRng = new Rng(StringHelper.GetDeterministicHashCode(seed), "act_selection");
+            Rng actRng = CreateActSelectionRng(seed);
             List<ActModel> acts = ActModel.GetRandomList(actRng, SaveManager.Instance.GenerateUnlockStateFromProgress(), false).ToList();
 
             Log.Info($"[QuickRetry] Retrying as {character.Id.Entry} at Ascension {ascension} with new seed {seed}.");
@@ -280,5 +290,52 @@ internal static class RetryRunner
         {
             _retrying = false;
         }
+    }
+
+    /// <summary>
+    /// Builds the act-selection Rng the same way the game's embark path does, resolving
+    /// the seed hash and Rng constructor by reflection. The live and beta branches
+    /// disagree on these signatures (live v0.107.1: int hash cast to a uint seed;
+    /// beta v0.109.0: ulong hash into a ulong seed), and a direct call compiled against
+    /// either one throws MissingMethodException on the other at JIT time.
+    /// </summary>
+    private static Rng CreateActSelectionRng(string seed)
+    {
+        MethodInfo? hashMethod = AccessTools.Method(typeof(StringHelper), "GetDeterministicHashCode", new[] { typeof(string) });
+        if (hashMethod == null)
+        {
+            throw new MissingMethodException("StringHelper.GetDeterministicHashCode(string) not found.");
+        }
+        object hash = hashMethod.Invoke(null, new object[] { seed })!;
+
+        ConstructorInfo? ctor = typeof(Rng).GetConstructors()
+            .FirstOrDefault(c =>
+            {
+                ParameterInfo[] p = c.GetParameters();
+                return p.Length == 2 && p[0].ParameterType.IsPrimitive && p[1].ParameterType == typeof(string);
+            });
+        if (ctor == null)
+        {
+            throw new MissingMethodException("Rng(seed, name) constructor not found.");
+        }
+
+        // Reduce the hash to raw bits, then fit them to the constructor's seed type
+        // unchecked, reproducing each branch's own cast exactly.
+        ulong bits = hash switch
+        {
+            int i => unchecked((uint)i),
+            uint u => u,
+            long l => unchecked((ulong)l),
+            ulong ul => ul,
+            _ => Convert.ToUInt64(hash),
+        };
+        Type seedType = ctor.GetParameters()[0].ParameterType;
+        object seedArg =
+            seedType == typeof(ulong) ? bits :
+            seedType == typeof(uint) ? unchecked((uint)bits) :
+            seedType == typeof(long) ? unchecked((long)bits) :
+            seedType == typeof(int) ? unchecked((int)bits) :
+            Convert.ChangeType(bits, seedType);
+        return (Rng)ctor.Invoke(new[] { seedArg, "act_selection" });
     }
 }
